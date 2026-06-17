@@ -172,8 +172,7 @@ func hashRevealPostExec(st *stateTransition, tx *types.HashRevealTx) {
 	if tx.To != nil && *tx.To == HandleRegistryAddress {
 		hr := NewHandleRegistryState(st.state)
 		if name, ok := HandleDataToName(tx.Data); ok {
-			if IsValidHandleName(name) {
-				hr.Register(tx.From, name)
+			if IsValidHandleName(name) && hr.Register(tx.From, name) {
 				ns.SetLastHandleTimestamp(tx.From, st.evm.Context.Time)
 			}
 		} else {

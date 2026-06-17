@@ -71,7 +71,7 @@ func (h *HandleRegistryState) Register(addr common.Address, name [32]byte) bool 
 		return false // taken by someone else
 	}
 	if existing == addr && h.NameOf(addr) == name {
-		return true // already registered, no-op (preimage is still consumed by the TX)
+		return false // already registered — preimage consumed but cooldown not reset
 	}
 	// Release old name if address already had one
 	old := h.NameOf(addr)
