@@ -139,9 +139,14 @@ func hashRevealPreCheck(st *stateTransition, tx *types.HashRevealTx) error {
 	}
 
 	// 8. Rate-limit: OTA deletion requires at least 1 hour after the first RevealTx.
+	// Mirrors the HandleRegistry cooldown above: only enforce the wait when there
+	// *was* a prior RevealTx. An OTA with created==0 has no history to protect —
+	// and since this delete RevealTx is itself what would set CreationTimestamp
+	// (hashRevealPostExec), rejecting on created==0 would make such an OTA
+	// permanently undeletable via this path (the qualifying tx can never land).
 	if tx.To != nil && *tx.To == OTADeleteAddress {
 		created := ns.CreationTimestamp(from)
-		if created == 0 || st.evm.Context.Time-created < 3600 {
+		if created != 0 && st.evm.Context.Time-created < 3600 {
 			return ErrHashReveal_OTATooYoung
 		}
 	}
