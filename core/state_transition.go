@@ -309,9 +309,10 @@ func (st *stateTransition) to() common.Address {
 }
 
 func (st *stateTransition) buyGas() error {
-	// Handle-registry RevealTxs and zero-balance CommitTxs are gas-free so that
-	// handle registration works from unfunded OTAs.
-	if isGasFreeHashTx(st.msg) {
+	// Handle-registry RevealTxs, CommitTxs, and non-merchant Spend RevealTxs are
+	// gas-free so that handle registration and everyday spends work from
+	// unfunded OTAs; only sends to a registered merchant cost real gas.
+	if IsGasFreeHashTx(st.msg, st.state) {
 		if err := st.gp.SubGas(st.msg.GasLimit); err != nil {
 			return err
 		}
@@ -412,8 +413,11 @@ func (st *stateTransition) preCheck() error {
 		}
 	}
 	// ecrecover gate: post-Onyx, only hash-typed transactions are accepted; ECDSA txs are rejected.
+	// Exempt SkipNonceChecks messages (eth_call / eth_estimateGas / state prefetch) — these are
+	// read-only simulations that never reach the block, so the "no ECDSA tx gets mined" invariant
+	// still holds. Without this, every eth_call is rejected, breaking all contract reads.
 	if st.evm.ChainConfig().IsOptimismOnyx(st.evm.Context.Time) {
-		if !st.msg.IsHashRevealTx && !st.msg.IsHashCommitTx {
+		if !st.msg.IsHashRevealTx && !st.msg.IsHashCommitTx && !st.msg.SkipNonceChecks {
 			return fmt.Errorf("%w: address %v — ECDSA transactions not permitted post-Onyx", ErrTxTypeNotSupported, st.msg.From.Hex())
 		}
 	}
@@ -690,6 +694,15 @@ func (st *stateTransition) innerExecute() (*ExecutionResult, error) {
 		ret, st.gasRemaining, vmerr = st.evm.Call(msg.From, st.to(), msg.Data, st.gasRemaining, value)
 	}
 
+	// MerchantRegistry admin write: must run before the deposit-tx early-returns
+	// below (both the pre-Regolith and Regolith paths return before reaching the
+	// hash-account post-exec block further down), since register/remove always
+	// arrive as deposit txs (gas-free by OP-Stack design, no separate ECDSA
+	// signature needed on this L2).
+	if st.msg.IsDepositTx && st.msg.To != nil && *st.msg.To == MerchantRegistryAddress {
+		merchantAdminPostExec(st, st.msg)
+	}
+
 	// OP-Stack: pre-Regolith: if deposit, skip refunds, skip tipping coinbase
 	// Regolith changes this behaviour to report the actual gasUsed instead of always reporting all gas used.
 	if st.msg.IsDepositTx && !rules.IsOptimismRegolith {
@@ -902,8 +915,8 @@ func (st *stateTransition) calcRefund() uint64 {
 // returnGas returns ETH for remaining gas,
 // exchanged at the original rate.
 func (st *stateTransition) returnGas() {
-	// Gas-free hash txs (commit phase, handle registry, OTA delete) — nothing to return.
-	if isGasFreeHashTx(st.msg) {
+	// Gas-free hash txs (commit phase, handle registry, OTA delete, non-merchant spend) — nothing to return.
+	if IsGasFreeHashTx(st.msg, st.state) {
 		return
 	}
 
@@ -917,7 +930,7 @@ func (st *stateTransition) returnGas() {
 }
 
 func (st *stateTransition) refundIsthmusOperatorCost() {
-	if isGasFreeHashTx(st.msg) {
+	if IsGasFreeHashTx(st.msg, st.state) {
 		return
 	}
 	// Return ETH to transaction sender for operator cost overcharge.

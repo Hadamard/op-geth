@@ -312,13 +312,17 @@ func ValidateTransactionWithState(tx *types.Transaction, signer types.Signer, op
 		}
 	}
 	// Ensure the transactor has enough funds to cover the transaction costs.
-	// Gas-free exceptions (mirror core.isGasFreeHashTx): all CommitTxs and RevealTxs
-	// targeting HandleRegistry or OTADelete predeploys require no ETH balance.
-	handleRegistryAddr := common.HexToAddress("0x4200000000000000000000000000000000000046")
-	otaDeleteAddr := common.HexToAddress("0x4200000000000000000000000000000000000047")
-	isGasFree := tx.Type() == types.HashCommitTxType ||
-		(tx.Type() == types.HashRevealTxType && tx.To() != nil &&
-			(*tx.To() == handleRegistryAddr || *tx.To() == otaDeleteAddr))
+	// Calls the same core.IsGasFreeHashTx used at execution time (instead of a
+	// hand-duplicated copy) so the mempool and execution can never disagree
+	// about which txs are gas-free — CommitTxs, RevealTxs to HandleRegistry or
+	// OTADelete, and RevealTxs to any non-merchant recipient.
+	gasFreeMsg := &core.Message{
+		IsHashCommitTx: tx.Type() == types.HashCommitTxType,
+		IsHashRevealTx: tx.Type() == types.HashRevealTxType,
+		To:             tx.To(),
+		Data:           tx.Data(),
+	}
+	isGasFree := core.IsGasFreeHashTx(gasFreeMsg, opts.State)
 	if !isGasFree {
 		var (
 			balance           = opts.State.GetBalance(from).ToBig()

@@ -6,6 +6,7 @@ package core
 
 import (
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/vm"
 )
 
@@ -18,16 +19,25 @@ var HandleRegistryAddress = common.HexToAddress("0x42000000000000000000000000000
 // and releases any registered handle, making the OTA permanently inactive.
 var OTADeleteAddress = common.HexToAddress("0x4200000000000000000000000000000000000047")
 
-// isGasFreeHashTx reports whether the tx is processed without charging ETH gas.
+// IsGasFreeHashTx reports whether the tx is processed without charging ETH gas.
 // On the Hash-Only L2, preimage-chain authentication provides spam protection;
-// ETH gas fees only apply to value-transfer RevealTxs. Metadata operations
-// (handle registration, OTA deletion) and the commit phase are always free.
-func isGasFreeHashTx(msg *Message) bool {
+// ETH gas fees only apply to value-transfer RevealTxs sent to a registered
+// merchant. Metadata operations (handle registration, OTA deletion) and the
+// commit phase are always free, checked before any merchant lookup.
+//
+// Exported (and takes state) so core/txpool/validation.go can call this exact
+// same logic instead of hand-duplicating it — see that file for why that
+// matters (mempool/execution disagreement risk).
+func IsGasFreeHashTx(msg *Message, state vm.StateDB) bool {
 	if msg.IsHashCommitTx {
 		return true
 	}
 	if msg.IsHashRevealTx && msg.To != nil {
-		return *msg.To == HandleRegistryAddress || *msg.To == OTADeleteAddress
+		if *msg.To == HandleRegistryAddress || *msg.To == OTADeleteAddress {
+			return true
+		}
+		recipient := resolveSpendRecipient(*msg.To, msg.Data)
+		return !NewMerchantRegistryState(state).IsMerchant(recipient)
 	}
 	return false
 }
@@ -66,6 +76,15 @@ func (h *HandleRegistryState) NameOf(addr common.Address) [32]byte {
 // Returns false if the username is already taken by a different address.
 // If the address already owns a different username, it is released first.
 func (h *HandleRegistryState) Register(addr common.Address, name [32]byte) bool {
+	// HandleRegistryAddress has no genesis allocation (nonce=0, balance=0, no
+	// code — EIP161-"empty"), so Finalise(deleteEmptyObjects=true) deletes the
+	// account (and any storage just written to it) at the end of the block
+	// unless something makes it permanently non-empty. A one-time nonce bump
+	// fixes this for good; harmless since this address never sends a tx of its
+	// own. (Same latent bug and fix as MerchantRegistryState.Register.)
+	if h.state.GetNonce(HandleRegistryAddress) == 0 {
+		h.state.SetNonce(HandleRegistryAddress, 1, tracing.NonceChangeUnspecified)
+	}
 	existing := h.AddressOf(name)
 	if existing != (common.Address{}) && existing != addr {
 		return false // taken by someone else
