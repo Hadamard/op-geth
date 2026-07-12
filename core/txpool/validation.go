@@ -316,6 +316,15 @@ func ValidateTransactionWithState(tx *types.Transaction, signer types.Signer, op
 	// hand-duplicated copy) so the mempool and execution can never disagree
 	// about which txs are gas-free — CommitTxs, RevealTxs to HandleRegistry or
 	// OTADelete, and RevealTxs to any non-merchant recipient.
+	//
+	// "Gas-free" only waives the GAS portion of the cost — a value-carrying
+	// RevealTx (an ordinary non-merchant ETH send) still needs real balance to
+	// cover the value it's sending. Skipping the balance check entirely for
+	// gas-free txs let a doomed tx (value > balance) sit in the pool, hand the
+	// caller a fake-success hash, then silently vanish once every
+	// block-inclusion attempt failed at execution time with no error ever
+	// surfacing back to the app. Found live 2026-07-12: a RevealTx sending
+	// 3.33 ETH from a 0.2 ETH OTA was accepted and disappeared without a trace.
 	gasFreeMsg := &core.Message{
 		IsHashCommitTx: tx.Type() == types.HashCommitTxType,
 		IsHashRevealTx: tx.Type() == types.HashRevealTxType,
@@ -323,39 +332,41 @@ func ValidateTransactionWithState(tx *types.Transaction, signer types.Signer, op
 		Data:           tx.Data(),
 	}
 	isGasFree := core.IsGasFreeHashTx(gasFreeMsg, opts.State)
-	if !isGasFree {
-		var (
-			balance           = opts.State.GetBalance(from).ToBig()
-			cost256, overflow = TotalTxCost(tx, opts.RollupCostFn)
-		)
+
+	balance := opts.State.GetBalance(from).ToBig()
+	var cost *big.Int
+	if isGasFree {
+		cost = tx.Value()
+	} else {
+		cost256, overflow := TotalTxCost(tx, opts.RollupCostFn)
 		if overflow {
 			return fmt.Errorf("%w: total tx cost overflow", core.ErrInsufficientFunds)
 		}
-		cost := cost256.ToBig()
-		if balance.Cmp(cost) < 0 {
-			return fmt.Errorf("%w: balance %v, tx cost %v, overshot %v", core.ErrInsufficientFunds, balance, cost, new(big.Int).Sub(cost, balance))
+		cost = cost256.ToBig()
+	}
+	if balance.Cmp(cost) < 0 {
+		return fmt.Errorf("%w: balance %v, tx cost %v, overshot %v", core.ErrInsufficientFunds, balance, cost, new(big.Int).Sub(cost, balance))
+	}
+	// Ensure the transactor has enough funds to cover for replacements or nonce
+	// expansions without overdrafts
+	spent := opts.ExistingExpenditure(from)
+	if prev := opts.ExistingCost(from, tx.Nonce()); prev != nil {
+		bump := new(big.Int).Sub(cost, prev)
+		need := new(big.Int).Add(spent, bump)
+		if balance.Cmp(need) < 0 {
+			return fmt.Errorf("%w: balance %v, queued cost %v, tx bumped %v, overshot %v", core.ErrInsufficientFunds, balance, spent, bump, new(big.Int).Sub(need, balance))
 		}
-		// Ensure the transactor has enough funds to cover for replacements or nonce
-		// expansions without overdrafts
-		spent := opts.ExistingExpenditure(from)
-		if prev := opts.ExistingCost(from, tx.Nonce()); prev != nil {
-			bump := new(big.Int).Sub(cost, prev)
-			need := new(big.Int).Add(spent, bump)
-			if balance.Cmp(need) < 0 {
-				return fmt.Errorf("%w: balance %v, queued cost %v, tx bumped %v, overshot %v", core.ErrInsufficientFunds, balance, spent, bump, new(big.Int).Sub(need, balance))
-			}
-		} else {
-			need := new(big.Int).Add(spent, cost)
-			if balance.Cmp(need) < 0 {
-				return fmt.Errorf("%w: balance %v, queued cost %v, tx cost %v, overshot %v", core.ErrInsufficientFunds, balance, spent, cost, new(big.Int).Sub(need, balance))
-			}
-			// Transaction takes a new nonce value out of the pool. Ensure it doesn't
-			// overflow the number of permitted transactions from a single account
-			// (i.e. max cancellable via out-of-bound transaction).
-			if opts.UsedAndLeftSlots != nil {
-				if used, left := opts.UsedAndLeftSlots(from); left <= 0 {
-					return fmt.Errorf("%w: pooled %d txs", ErrAccountLimitExceeded, used)
-				}
+	} else {
+		need := new(big.Int).Add(spent, cost)
+		if balance.Cmp(need) < 0 {
+			return fmt.Errorf("%w: balance %v, queued cost %v, tx cost %v, overshot %v", core.ErrInsufficientFunds, balance, spent, cost, new(big.Int).Sub(need, balance))
+		}
+		// Transaction takes a new nonce value out of the pool. Ensure it doesn't
+		// overflow the number of permitted transactions from a single account
+		// (i.e. max cancellable via out-of-bound transaction).
+		if opts.UsedAndLeftSlots != nil {
+			if used, left := opts.UsedAndLeftSlots(from); left <= 0 {
+				return fmt.Errorf("%w: pooled %d txs", ErrAccountLimitExceeded, used)
 			}
 		}
 	}
