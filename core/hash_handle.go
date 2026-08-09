@@ -36,7 +36,7 @@ func IsGasFreeHashTx(msg *Message, state vm.StateDB) bool {
 		if *msg.To == HandleRegistryAddress || *msg.To == OTADeleteAddress {
 			return true
 		}
-		recipient := resolveSpendRecipient(*msg.To, msg.Data)
+		recipient := resolveSpendRecipient(*msg.To, msg.Data, state)
 		return !NewMerchantRegistryState(state).IsMerchant(recipient)
 	}
 	return false

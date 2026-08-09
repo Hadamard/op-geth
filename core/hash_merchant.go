@@ -101,8 +101,15 @@ func isSystemPredeployAddress(addr common.Address) bool {
 // a token contract and `data` is transfer(address,uint256)-shaped. tx.To is
 // the token contract for ERC20 sends (see onyx-app buildERC20TransferData),
 // not the actual recipient, so merchant-gating must look inside the calldata.
-func resolveSpendRecipient(to common.Address, data []byte) common.Address {
-	if len(data) >= 36 && bytes.Equal(data[:4], erc20TransferSelector[:]) {
+//
+// The `to` must actually be a contract before its calldata is trusted this way —
+// otherwise a plain ETH send to a merchant OTA with `data` crafted to look like a
+// transfer(address,uint256) call would resolve to the fake address instead of the
+// real (merchant) recipient, since a plain EOA/OTA `to` ignores calldata entirely
+// and the ETH still lands with the merchant. That would make merchant-fee gating
+// trivially bypassable by anyone appending 4 bytes + a fake address.
+func resolveSpendRecipient(to common.Address, data []byte, state vm.StateDB) common.Address {
+	if len(data) >= 36 && bytes.Equal(data[:4], erc20TransferSelector[:]) && state.GetCodeSize(to) > 0 {
 		return common.BytesToAddress(data[4:36])
 	}
 	return to

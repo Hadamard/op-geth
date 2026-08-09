@@ -290,10 +290,12 @@ func TestMerchantRegistry_ERC20RecipientIsDecoded(t *testing.T) {
 	nonMerchant := common.HexToAddress("0x0000000000000000000000000000000000babe")
 	tokenAmount := big.NewInt(50)
 
+	tokenContractAlloc := GenesisAlloc{tokenContract: {Code: []byte{0x00}}}
+
 	t.Run("token transfer to merchant costs gas", func(t *testing.T) {
 		ota := newOTAFixture(0x04)
 		generous := new(big.Int).Mul(big.NewInt(1e9), big.NewInt(1e9))
-		genesis := genesisWithOTA(ota, generous, nil)
+		genesis := genesisWithOTA(ota, generous, tokenContractAlloc)
 
 		db := rawdb.NewMemoryDatabase()
 		blockchain, err := NewBlockChain(db, genesis, ethash.NewFaker(), DefaultConfig())
@@ -331,7 +333,7 @@ func TestMerchantRegistry_ERC20RecipientIsDecoded(t *testing.T) {
 	t.Run("token transfer to non-merchant stays free", func(t *testing.T) {
 		ota := newOTAFixture(0x05)
 		sendValue := big.NewInt(0) // ETH value is 0 for a token transfer; OTA only needs to cover gas, which should be free
-		genesis := genesisWithOTA(ota, big.NewInt(0), nil)
+		genesis := genesisWithOTA(ota, big.NewInt(0), tokenContractAlloc)
 
 		db := rawdb.NewMemoryDatabase()
 		blockchain, err := NewBlockChain(db, genesis, ethash.NewFaker(), DefaultConfig())
@@ -355,6 +357,64 @@ func TestMerchantRegistry_ERC20RecipientIsDecoded(t *testing.T) {
 		}
 		t.Logf("✓ zero-ETH OTA sent a token transfer to a non-merchant (via calldata recipient) gas-free")
 	})
+}
+
+// TestMerchantRegistry_FakeTransferCalldataCannotBypassMerchantFee reproduces
+// the pre-fix bypass: a plain ETH send straight to a registered merchant's
+// address, with calldata crafted to look like transfer(address,uint256)
+// pointing at some other (non-merchant) address. Since the recipient (`to`)
+// is a plain address with no code, the EVM ignores that calldata entirely —
+// the real ETH lands with the merchant regardless. resolveSpendRecipient must
+// therefore only trust calldata-decoded recipients when `to` is actually a
+// contract; otherwise this send would wrongly look gas-free.
+func TestMerchantRegistry_FakeTransferCalldataCannotBypassMerchantFee(t *testing.T) {
+	merchant := common.HexToAddress("0x00000000000000000000000000000000c0ffee")
+	decoy := common.HexToAddress("0x0000000000000000000000000000000000dec0")
+	sendValue := big.NewInt(1000)
+
+	ota := newOTAFixture(0x06)
+	generous := new(big.Int).Mul(big.NewInt(1e9), big.NewInt(1e9)) // 1 ETH
+	genesis := genesisWithOTA(ota, generous, nil)
+
+	db := rawdb.NewMemoryDatabase()
+	blockchain, err := NewBlockChain(db, genesis, ethash.NewFaker(), DefaultConfig())
+	if err != nil {
+		t.Fatalf("NewBlockChain: %v", err)
+	}
+	defer blockchain.Stop()
+
+	registerTx := buildMerchantAdminDepositTx(MerchantRegistryAdmin, 0x04, merchantRegisterCalldata(merchant, "coffee shop"))
+	// `to` is the merchant itself (a plain address, no code) — the fake
+	// transfer(address,uint256) calldata points at `decoy` instead.
+	fakeData := erc20TransferCalldata(decoy, big.NewInt(999999))
+	sendTx := buildHashRevealTxWithData(params.AllEthashProtocolChanges.ChainID, ota.addr, 0, merchant, sendValue, fakeData, ota.preImage)
+
+	_, allBlocks, _ := GenerateChainWithGenesis(genesis, ethash.NewFaker(), 2, func(i int, b *BlockGen) {
+		if i == 0 {
+			b.AddTx(registerTx)
+		} else {
+			b.AddTx(sendTx)
+		}
+	})
+	n, err := blockchain.InsertChain(allBlocks)
+	if err != nil {
+		t.Fatalf("InsertChain: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("expected 2 blocks, got %d", n)
+	}
+
+	stateDB, _ := blockchain.State()
+	otaBalAfter := stateDB.GetBalance(ota.addr).ToBig()
+	spent := new(big.Int).Sub(generous, otaBalAfter)
+	if spent.Cmp(sendValue) <= 0 {
+		t.Errorf("expected sender to be charged MORE than the sent value (value + real gas) — fake ERC20 calldata to a non-contract `to` must not exempt a real merchant send from gas; spent=%s sendValue=%s", spent, sendValue)
+	}
+	merchantBal := stateDB.GetBalance(merchant).ToBig()
+	if merchantBal.Cmp(sendValue) != 0 {
+		t.Errorf("merchant received balance: got %s, want %s", merchantBal, sendValue)
+	}
+	t.Logf("✓ fake transfer() calldata to a non-contract recipient could not bypass the merchant gas fee: spent %s wei", spent)
 }
 
 // TestMerchantRegistry_UnauthorizedAdminIsNoOp verifies a register/remove
