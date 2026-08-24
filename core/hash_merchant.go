@@ -90,7 +90,7 @@ func (m *MerchantRegistryState) Remove(addr common.Address) {
 func isSystemPredeployAddress(addr common.Address) bool {
 	switch addr {
 	case NullifierTreeAddress, StealthPoolAddress, HandleRegistryAddress,
-		OTADeleteAddress, MerchantRegistryAddress:
+		OTADeleteAddress, MerchantRegistryAddress, PaymentFeeConfigAddress:
 		return true
 	}
 	return false

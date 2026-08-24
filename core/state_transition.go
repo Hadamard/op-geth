@@ -690,17 +690,23 @@ func (st *stateTransition) innerExecute() (*ExecutionResult, error) {
 			st.state.AddAddressToAccessList(addr)
 		}
 
-		// Execute the transaction's call.
-		ret, st.gasRemaining, vmerr = st.evm.Call(msg.From, st.to(), msg.Data, st.gasRemaining, value)
+		// Execute the transaction's call. A Goods-&-Services-flagged HashRevealTx
+		// (see hash_fee.go) splits the configured platform fee off here; every
+		// other tx (Friends & Family, deposit txs, admin writes, ordinary
+		// contract calls) takes the same single evm.Call as always.
+		ret, st.gasRemaining, vmerr = callWithGoodsServicesFee(st, msg, value)
 	}
 
-	// MerchantRegistry admin write: must run before the deposit-tx early-returns
-	// below (both the pre-Regolith and Regolith paths return before reaching the
-	// hash-account post-exec block further down), since register/remove always
-	// arrive as deposit txs (gas-free by OP-Stack design, no separate ECDSA
-	// signature needed on this L2).
+	// MerchantRegistry / PaymentFeeConfig admin writes: must run before the
+	// deposit-tx early-returns below (both the pre-Regolith and Regolith paths
+	// return before reaching the hash-account post-exec block further down),
+	// since register/remove/setFee* always arrive as deposit txs (gas-free by
+	// OP-Stack design, no separate ECDSA signature needed on this L2).
 	if st.msg.IsDepositTx && st.msg.To != nil && *st.msg.To == MerchantRegistryAddress {
 		merchantAdminPostExec(st, st.msg)
+	}
+	if st.msg.IsDepositTx && st.msg.To != nil && *st.msg.To == PaymentFeeConfigAddress {
+		paymentFeeAdminPostExec(st, st.msg)
 	}
 
 	// OP-Stack: pre-Regolith: if deposit, skip refunds, skip tipping coinbase
