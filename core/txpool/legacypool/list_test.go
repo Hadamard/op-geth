@@ -22,10 +22,53 @@ import (
 	"testing"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/state"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
 )
+
+// TestListFilter_GasFreeHashCommitTxSurvivesZeroBalance guards against a bug found
+// live 2026-09-08: Filter() judged a pending tx's affordability by plain gas*price,
+// unaware of the same core.IsGasFreeHashTx exemption core/txpool/validation.go
+// already honors at admission time (CommitTx is always gas-free). A zero-ETH OTA's
+// CommitTx got admitted into the pool fine, then evicted by demoteUnexecutables'/
+// promoteExecutables' next Filter() pass as "unpayable" before the miner ever got a
+// chance to include it — so ordinary spends and OTA deletes never confirmed, no
+// matter how many times the sender retried. See project_txpool_gasfree_eviction_bug_2026-09-08.
+func TestListFilter_GasFreeHashCommitTxSurvivesZeroBalance(t *testing.T) {
+	from := common.HexToAddress("0x00000000000000000000000000000000c0ffee")
+
+	statedb, err := state.New(types.EmptyRootHash, state.NewDatabaseForTesting())
+	if err != nil {
+		t.Fatalf("state.New: %v", err)
+	}
+	statedb.SetBalance(from, uint256.NewInt(0), tracing.BalanceChangeUnspecified) // zero ETH
+
+	commitTx := types.NewTx(&types.HashCommitTx{
+		ChainID:    params.AllEthashProtocolChanges.ChainID,
+		From:       from,
+		Nonce:      0,
+		HashCommit: common.Hash{},
+		Gas:        100_000,
+		GasFeeCap:  big.NewInt(1_000_000), // nominal cost = 100_000 * 1_000_000 wei, way over the 0 balance
+		GasTipCap:  big.NewInt(1),
+	})
+
+	l := newList(true)
+	l.Add(commitTx, DefaultConfig.PriceBump)
+
+	// balance is 0, so a non-exempt tx of this nominal cost would be dropped here.
+	drops, _ := l.Filter(uint256.NewInt(0), 30_000_000, statedb)
+	if len(drops) != 0 {
+		t.Fatalf("expected the gas-free CommitTx to survive a zero-balance Filter pass, but it was dropped: %v", drops)
+	}
+	if l.Len() != 1 {
+		t.Fatalf("expected the CommitTx to remain in the list, got %d entries", l.Len())
+	}
+}
 
 // Tests that transactions can be added to strict lists and list contents and
 // nonce boundaries are correctly maintained.
