@@ -1682,7 +1682,7 @@ func (pool *LegacyPool) demoteUnexecutables() {
 		}
 		balance := pool.currentState.GetBalance(addr)
 		// Drop all transactions that are too costly (low balance or out of gas), and queue any invalids back for later
-		drops, invalids := list.Filter(balance, gasLimit)
+		drops, invalids := list.Filter(balance, gasLimit, pool.currentState)
 		for _, tx := range drops {
 			hash := tx.Hash()
 			pool.all.Remove(hash)

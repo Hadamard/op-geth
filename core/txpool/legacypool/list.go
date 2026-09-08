@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core"
+	"github.com/ethereum/go-ethereum/core/state"
 	"github.com/ethereum/go-ethereum/core/txpool"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/holiman/uint256"
@@ -414,7 +416,15 @@ func (l *list) Forward(threshold uint64) types.Transactions {
 // a point in calculating all the costs or if the balance covers all. If the threshold
 // is lower than the costgas cap, the caps will be reset to a new high after removing
 // the newly invalidated transactions.
-func (l *list) Filter(costLimit *uint256.Int, gasLimit uint64) (types.Transactions, types.Transactions) {
+//
+// state is consulted per-tx via core.IsGasFreeHashTx — same call used at admission
+// time (core/txpool/validation.go) and at execution time (core/state_transition.go) —
+// so this periodic re-check can't disagree with those about which txs are gas-free.
+// Without this, a zero-ETH OTA's CommitTx (or a friend-to-friend RevealTx) looked
+// "too costly" by its nominal gas*price and got evicted here on the very next block
+// after admission, before the miner ever got to apply the real exemption — the
+// CommitTx would then never confirm no matter how many times the sender retried.
+func (l *list) Filter(costLimit *uint256.Int, gasLimit uint64, stateDB *state.StateDB) (types.Transactions, types.Transactions) {
 	// If all transactions are below the threshold, short circuit
 	if l.costcap.Cmp(costLimit) <= 0 && l.gascap <= gasLimit {
 		return nil, nil
@@ -427,6 +437,20 @@ func (l *list) Filter(costLimit *uint256.Int, gasLimit uint64) (types.Transactio
 		cost, of := txpool.TotalTxCost(tx, l.rollupCostFn())
 		if of {
 			panic("Filter: tx total cost overflow")
+		}
+		if stateDB != nil {
+			gasFreeMsg := &core.Message{
+				IsHashCommitTx: tx.Type() == types.HashCommitTxType,
+				IsHashRevealTx: tx.Type() == types.HashRevealTxType,
+				To:             tx.To(),
+				Data:           tx.Data(),
+			}
+			if core.IsGasFreeHashTx(gasFreeMsg, stateDB) {
+				cost, of = uint256.FromBig(tx.Value())
+				if of {
+					panic("Filter: tx value overflow")
+				}
+			}
 		}
 		return tx.Gas() > gasLimit || cost.Cmp(costLimit) > 0
 	})
