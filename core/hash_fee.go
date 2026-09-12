@@ -23,9 +23,9 @@ import (
 // below.
 var PaymentFeeConfigAddress = common.HexToAddress("0x4200000000000000000000000000000000000049")
 
-// PaymentFeeConfigAdmin is the sole L1 EOA authorized to change the fee
-// config — same admin identity as MerchantRegistryAdmin (and everything
-// else admin-gated on this chain).
+// PaymentFeeConfigAdmin is the sole L1 sender authorized to change the fee
+// config — same admin identity as MerchantRegistryAdmin (see that constant's
+// doc comment for the 2026-09-12 Safe-migration + address-aliasing note).
 var PaymentFeeConfigAdmin = MerchantRegistryAdmin
 
 // BpsBase is the basis-point denominator (10_000 = 100%).

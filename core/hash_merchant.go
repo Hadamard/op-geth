@@ -18,12 +18,22 @@ import (
 // trie via vm.StateDB, written only through the deposit-tx admin hook below.
 var MerchantRegistryAddress = common.HexToAddress("0x4200000000000000000000000000000000000048")
 
-// MerchantRegistryAdmin is the sole L1 EOA authorized to register/remove merchants.
-// Same admin identity already used for every other L2 admin op on this chain
-// (TokenFactory registration, ens-merchant-watcher.py, faucet.py, balance-monitor.sh).
-// EOA senders are not address-aliased on deposit txs, so msg.From here is the
-// real, unaliased L1 signer.
-var MerchantRegistryAdmin = common.HexToAddress("0x6e8454661AEd81Dd29f8910883fCBE0A1c98c155")
+// MerchantRegistryAdmin is the sole L1 sender authorized to register/remove merchants.
+//
+// As of the 2026-09-12 admin-key -> multisig migration, this is the L1-to-L2 ALIAS of the
+// 2-of-3 Gnosis Safe at 0xD9ABc9816677F6195237F4bd4ebfb67bEbe7aB43 (Sepolia), NOT the Safe's raw
+// address. Unlike the plain L1 msg.sender checks in OptimismPortalHashExtension.sol
+// (PREDEPLOY_UPGRADE_ADMIN — no aliasing needed there, see that file's v10 changelog note), this
+// constant is compared against msg.From on an L2 tx DERIVED from an L1 depositTransaction() call.
+// OptimismPortal2.sol:707-711 always aliases the sender when the L1 caller is a contract
+// (`!EOA.isSenderEOA()`) — a Safe executing via execTransaction() calls out as itself, a
+// contract, so it IS aliased. The single EOA this replaced was never aliased (EOA senders
+// aren't), which is why this constant used to hold the raw admin address directly.
+//
+// Alias formula (AddressAliasHelper.sol): (uint160(safeAddr) + 0x1111000000000000000000000000000000001111) mod 2^160
+// Cross-verified via two independent computations before deploying — see
+// /root/.claude/plans/tidy-sauteeing-sunrise.md.
+var MerchantRegistryAdmin = common.HexToAddress("0xeaBcC9816677f6195237f4bD4EbFb67bEBE7BC54")
 
 // merchantRegisterSelector = keccak256("registerMerchant(address,bytes32)")[:4]
 var merchantRegisterSelector = [4]byte{0xcc, 0xf2, 0xfe, 0x8e}
