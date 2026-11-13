@@ -154,8 +154,10 @@ func (miner *Miner) startBackgroundInteropFailsafeDetection() {
 			select {
 			case <-ticker.C:
 				ctx, cancel := context.WithTimeout(miner.lifeCtx, 1*time.Second)
-				defer cancel()
+				// Cancel right away: a defer inside this endless loop would only run at
+				// miner shutdown and accumulate one defer record + timerCtx per tick.
 				backend.QueryFailsafe(ctx)
+				cancel()
 			case <-miner.lifeCtx.Done():
 				log.Info("Stopping background RPC polling due to miner shutdown")
 				return
